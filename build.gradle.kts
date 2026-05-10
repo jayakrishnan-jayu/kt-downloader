@@ -20,6 +20,10 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation("io.ktor:ktor-client-mock:${ktor_version}")
+    testImplementation("io.ktor:ktor-server-core:${ktor_version}")
+    testImplementation("io.ktor:ktor-server-netty:${ktor_version}")
+    testImplementation("io.ktor:ktor-server-auto-head-response:${ktor_version}")
+    testImplementation("io.ktor:ktor-server-partial-content:${ktor_version}")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:<version>")
 }
 

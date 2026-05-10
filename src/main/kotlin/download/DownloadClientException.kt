@@ -21,4 +21,3 @@ sealed class ResolveError(
 class MissingContentLength(url: Url): ResolveError("Missing content length for url: $url")
 class HeadRequestError(error: Exception): ResolveError("Head request error: $error")
 class HttpNotOkError(status: HttpStatusCode): ResolveError("Head request status not OK error: $status")
-

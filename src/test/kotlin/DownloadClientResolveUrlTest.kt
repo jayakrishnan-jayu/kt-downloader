@@ -23,7 +23,7 @@ import kotlin.test.fail
 class DownloadClientResolveUrlTest {
 
     private val logger =
-        LoggerFactory.getLogger("DownloadClientTest")
+        LoggerFactory.getLogger("DownloadClientResolveTest")
 
     private fun createClient(
         headers: Headers,
