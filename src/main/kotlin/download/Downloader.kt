@@ -1,0 +1,5 @@
+package download
+
+class Downloader {
+
+}

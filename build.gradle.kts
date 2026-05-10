@@ -14,10 +14,13 @@ val logback_version: String by project
 
 
 dependencies {
-    testImplementation(kotlin("test"))
     implementation("io.ktor:ktor-client-core:$ktor_version")
     implementation("io.ktor:ktor-client-cio:$ktor_version")
     implementation("ch.qos.logback:logback-classic:${logback_version}")
+
+    testImplementation(kotlin("test"))
+    testImplementation("io.ktor:ktor-client-mock:${ktor_version}")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:<version>")
 }
 
 kotlin {
