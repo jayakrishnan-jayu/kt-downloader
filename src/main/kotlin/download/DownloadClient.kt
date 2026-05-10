@@ -11,39 +11,32 @@ import org.slf4j.Logger
 
 
 
-
-
 class DownloadClient(
     val logger: Logger,
     private val client: HttpClient,
 ) {
     suspend fun download(url: Url) {
         val ctx = resolveUrl(url)
-//        when (ctx) {
-//            is MissingContentLength -> {}
-//            is HeadRequestError -> {}
-//            else -> ctx
-//        }
     }
 
-    suspend fun resolveUrl(url: Url ): DownloadContext {
+    suspend fun resolveUrl(url: Url ): Result<DownloadContext, ResolveError> {
         logger.trace("Resolving {}", url)
         val response = try {
             client.head(url)
         } catch (e: Exception) {
-            throw HeadRequestError(e)
+            return Err(HeadRequestError(e))
         }
 
         if (response.status != HttpStatusCode.OK) {
             //TODO: handle possible 2xx status codes
             // especially redirects, wait after
-            throw HttpNotOkError(response.status)
+            return Err(HttpNotOkError(response.status))
         }
 
         logger.debug("Status {}",response.status)
         response.body<Unit>()
 
-        val fileSize = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: throw MissingContentLength(url)
+        val fileSize = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: return Err(MissingContentLength(url))
         val supportsRanges = response.headers[HttpHeaders.AcceptRanges]?.contains("bytes", ignoreCase = true) == true
         val contentDisposition = response.headers[HttpHeaders.ContentDisposition]
         val fileName =
@@ -52,12 +45,12 @@ class DownloadClient(
                 //TODO: Improve this
                 ?: parseFileNameFromUrl(url)
 
-        return DownloadContext(
+        return Ok(DownloadContext(
             url = url,
             fileSize = fileSize,
             supportsRanges = supportsRanges,
             fileName = fileName,
-        )
+        ))
 
     }
 
