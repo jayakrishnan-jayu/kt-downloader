@@ -20,7 +20,9 @@ data class Chunk(
     val start: Long,
     var end: Long,
     var downloaded: Long = 0L,
-)
+) {
+    fun remaining() = end - start + 1 - downloaded
+}
 
 class DownloadClient(
     val logger: Logger,
@@ -61,7 +63,7 @@ class DownloadClient(
         return Ok(file)
     }
 
-    suspend fun resolveUrl(url: Url ): Result<DownloadContext, ResolveError> {
+    suspend fun resolveUrl(url: Url): Result<DownloadContext, ResolveError> {
         logger.trace("Resolving {}", url)
         val response = try {
             client.head(url)
@@ -75,27 +77,30 @@ class DownloadClient(
             return Err(HttpNotOkError(response.status))
         }
 
-        logger.debug("Status {}",response.status)
+        logger.debug("Status {}", response.status)
 
-        val fileSize = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: return Err(MissingContentLength(url))
+        val fileSize =
+            response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: return Err(MissingContentLength(url))
         val supportsRanges = response.headers[HttpHeaders.AcceptRanges]?.contains("bytes", ignoreCase = true) == true
         val contentDisposition = response.headers[HttpHeaders.ContentDisposition]
         val fileName =
             contentDisposition
                 ?.let(::parseContentDisposition)
-                //TODO: Improve this
+            //TODO: Improve this
                 ?: parseFileNameFromUrl(url)
 
-        return Ok(DownloadContext(
-            url = url,
-            fileSize = fileSize,
-            supportsRanges = supportsRanges,
-            fileName = fileName,
-        ))
+        return Ok(
+            DownloadContext(
+                url = url,
+                fileSize = fileSize,
+                supportsRanges = supportsRanges,
+                fileName = fileName,
+            )
+        )
 
     }
 
-    private fun parseContentDisposition(contentDisposition: String) : String? {
+    private fun parseContentDisposition(contentDisposition: String): String? {
         val filenameStarMatch =
             Regex("""filename\*\s*=\s*([^']*)''([^;]+)""")
                 .find(contentDisposition)
@@ -184,7 +189,7 @@ class DownloadClient(
         val request = client.get(ctx.url) {
             header(
                 HttpHeaders.Range,
-                "bytes=${chunk.start + chunk.downloaded }-${chunk.end}"
+                "bytes=${chunk.start + chunk.downloaded}-${chunk.end}"
             )
         }
 
