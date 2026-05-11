@@ -1,22 +1,27 @@
-package download
+package old
 
+import download.DownloadContext
 import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.Logger
+import java.io.File
 import java.io.RandomAccessFile
-import java.util.Arrays
-import kotlin.math.log
-import kotlin.time.Duration.Companion.milliseconds
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 
 // ConnectionWorker works on assigned chunks
 // It holds a reference to the
@@ -26,6 +31,14 @@ enum class ConnectionState {
     Downloading,
     Completed,
     Failed
+}
+
+data class Chunk(
+    val start: Long,
+    var end: Long,
+    var downloaded: Long = 0L,
+) {
+    fun remaining() = end - start + 1 - downloaded
 }
 
 enum class ControllerState {
@@ -46,10 +59,9 @@ class DownloadController(
     private val client: HttpClient,
     private val logger: Logger,
     private val ctx: DownloadContext,
-//    private val file: RandomAccessFile,
+    private val file: File,
 ) {
-    private val fileMutex = Mutex()
-    private val fileTest = Array<Int>(1024) { 0 }
+    //    private val fileMutex = Mutex()
     private val connMutex = Mutex()
     private val workers = mutableListOf<ConnectionWorker>()
     private val workerJobs = mutableListOf<Job>()
@@ -61,8 +73,16 @@ class DownloadController(
     suspend fun start() = coroutineScope {
         logger.info("Starting download")
 
+        RandomAccessFile(file, "rw").setLength(ctx.fileSize)
 
-        addConnections()
+
+        val channel = FileChannel.open(
+            file.toPath(),
+            StandardOpenOption.WRITE,
+            StandardOpenOption.READ
+        )
+
+        addConnections(channel)
 
         while (isActive) {
             if (checkCompletion()) {
@@ -72,13 +92,10 @@ class DownloadController(
                 break
             }
 
-            addConnections()
-
-
             slowStartController.channel.receive()
             logger.info("got slowStart add connection signal")
 
-            addConnections()
+            addConnections(channel)
 
             if (getState() == ControllerState.Steady) {
                 logger.info("controller reached steady state")
@@ -105,7 +122,6 @@ class DownloadController(
         jobs.joinAll()
 
         logger.info("all workers completed")
-        logger.info("{}", fileTest)
     }
 
 
@@ -117,13 +133,14 @@ class DownloadController(
         controllerState = state
     }
 
-    private suspend fun CoroutineScope.addConnections() {
+    private suspend fun CoroutineScope.addConnections(channel: FileChannel) {
         val batchSize = slowStartController.getNextBatchSize()
         if (batchSize == 0) {
             logger.info("maximum connections reached, can't add new connections")
             setState(ControllerState.Steady)
             return
         }
+
 
         connMutex.lock()
         // fresh start
@@ -137,7 +154,7 @@ class DownloadController(
             logger.info("new workers count {}", workers.size)
             connMutex.unlock()
             slowStartController.addConnections(1)
-            launchWorker(worker)
+            launchWorker(worker, channel)
             return
         }
         logger.info("deploying {} more connections", batchSize)
@@ -150,7 +167,7 @@ class DownloadController(
                     continue
                 }
                 val remaining = worker.chunk.remaining()
-                if (remaining > maxRemainingWork) {
+                if (remaining > maxRemainingWork && remaining > 1024 * 1024) {
                     maxRemainingWork = remaining
                     maxRemainingWorker = worker
                 }
@@ -173,19 +190,27 @@ class DownloadController(
         }
         connMutex.unlock()
 
+        if (newWorkers.isEmpty()) {
+            logger.info("no new workers")
+            setState(ControllerState.Steady)
+            return
+        }
+
         logger.info("new workers count {}, batch count {}", newWorkers.size, batchSize)
         slowStartController.addConnections(newWorkers.size)
         for (worker in newWorkers) {
-            launchWorker(worker)
+            launchWorker(worker, channel)
         }
     }
 
     private fun CoroutineScope.launchWorker(
-        worker: ConnectionWorker
+        worker: ConnectionWorker,
+        channel: FileChannel,
     ) {
         val job = launch(Dispatchers.IO) {
-            runWorker(worker)
+            runWorker(worker, channel)
         }
+
 
         launch {
             connMutex.withLock {
@@ -195,64 +220,83 @@ class DownloadController(
     }
 
     private suspend fun runWorker(
-        worker: ConnectionWorker
+        worker: ConnectionWorker,
+        channel: FileChannel,
     ) {
         logger.info("Starting as a worker ${worker.id} | (${worker.chunk.start}, ${worker.chunk.end})")
         connMutex.withLock {
             worker.state = ConnectionState.Connecting
         }
 
-
         while (true) {
-            download(worker)
+            download(worker, channel)
             break
         }
     }
 
-    private suspend fun download(worker: ConnectionWorker) {
+    private suspend fun download(worker: ConnectionWorker, fileChannel: FileChannel) {
         connMutex.lock()
         val start = worker.chunk.start + worker.chunk.downloaded
         val end = worker.chunk.end
         connMutex.unlock()
         //        start request
 
-        delay(100.milliseconds)
+        val buffer = ByteArray(1024 * 64)
 
-        connMutex.withLock {
-            worker.state = ConnectionState.Downloading
-        }
-        slowStartController.onConnectSuccess()
+        val request = client.prepareGet(ctx.url) {
+            header(
+                HttpHeaders.Range,
+                "bytes=${start}-${end}"
+            )
+        }.execute {
 
-        while (true) {
-            delay(100.milliseconds)
-            //read data
-
-//            logger.info("reading 2 bytes ${worker.id}")
-
-            connMutex.lock()
-            val remaining = worker.chunk.remaining()
-
-            if (remaining <= 0) {
-                worker.state = ConnectionState.Completed
-                connMutex.unlock()
-                // completely downloaded
-                return
+                response ->
+            val channel = response.bodyAsChannel()
+            connMutex.withLock {
+                worker.state = ConnectionState.Downloading
             }
-            //update read bytes (n) if remaining is lesser to avoid rewriting same content
+            slowStartController.onConnectSuccess()
 
-            val offset = worker.chunk.start + worker.chunk.downloaded
-            logger.info("writing at $offset bytes ${worker.id}")
-            connMutex.unlock()
-            val bytesToWrite = minOf(2L, remaining)
-            fileMutex.withLock {
-                repeat(bytesToWrite.toInt()) { index ->
-                    fileTest[(offset + index).toInt()] += 1
+            while (!channel.isClosedForRead) {
+                //read data
+                var read = channel.readAvailable(buffer, 0, buffer.size)
+
+                if (read == -1) {
+                    logger.info("Check for errors")
+                    break
                 }
 
-            }
-            connMutex.withLock {
-                worker.chunk.downloaded += bytesToWrite
+                connMutex.lock()
+                val remaining = worker.chunk.remaining()
+                if (remaining <= 0) {
+                    worker.state = ConnectionState.Completed
+                    connMutex.unlock()
+                    // completely downloaded
+                    break
+                }
 
+                //update read bytes (n) if remaining is lesser to avoid rewriting same content
+                if (remaining < read) {
+                    read = remaining.toInt()
+                }
+
+                val offset = worker.chunk.start + worker.chunk.downloaded
+                connMutex.unlock()
+
+
+//                fileMutex.withLock {
+//                    raf.seek(offset)
+//                    raf.write(buffer, 0, read)
+//                }
+                val byteBuffer =
+                    ByteBuffer.wrap(buffer, 0, read)
+
+                fileChannel.write(byteBuffer, offset)
+
+
+                connMutex.withLock {
+                    worker.chunk.downloaded += read
+                }
             }
         }
 

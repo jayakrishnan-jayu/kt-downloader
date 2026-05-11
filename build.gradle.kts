@@ -16,6 +16,7 @@ val logback_version: String by project
 dependencies {
     implementation("io.ktor:ktor-client-core:$ktor_version")
     implementation("io.ktor:ktor-client-cio:$ktor_version")
+    implementation("com.squareup.okhttp3:okhttp:5.3.0")
     implementation("ch.qos.logback:logback-classic:${logback_version}")
 
     testImplementation(kotlin("test"))
